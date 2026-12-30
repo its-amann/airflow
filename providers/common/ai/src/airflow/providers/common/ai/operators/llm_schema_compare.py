@@ -239,6 +239,8 @@ class LLMSchemaCompareOperator(LLMOperator):
                 for fk in fks:
                     cols = ", ".join(fk.get("constrained_columns", []))
                     ref = fk.get("referred_table", "?")
+                    if fk.get("referred_schema"):
+                        ref = f"{fk['referred_schema']}.{ref}"
                     ref_cols = ", ".join(fk.get("referred_columns", []))
                     parts.append(f"Foreign Key: ({cols}) -> {ref}({ref_cols})")
             except NotImplementedError:

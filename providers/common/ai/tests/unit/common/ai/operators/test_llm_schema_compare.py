@@ -603,6 +603,21 @@ class TestLLMSchemaCompareOperator:
         db_hook.inspector.get_foreign_keys.assert_called_once_with("orders", schema="sales")
         db_hook.inspector.get_indexes.assert_called_once_with("orders", schema="sales")
 
+    def test_introspect_foreign_key_keeps_referred_schema(self, db_hook):
+        op = LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["pg", "sf"], table_names=["sales.orders"])
+        db_hook.inspector.get_foreign_keys.return_value = [
+            {
+                "constrained_columns": ["customer_id"],
+                "referred_schema": "crm",
+                "referred_table": "customers",
+                "referred_columns": ["id"],
+            }
+        ]
+
+        result = op._introspect_db_schema(db_hook, "sales.orders")
+
+        assert "Foreign Key: (customer_id) -> crm.customers(id)" in result
+
     def test_introspect_empty_table_returns_empty_string(self, db_hook):
         op = LLMSchemaCompareOperator(**_BASE_KWARGS, db_conn_ids=["pg", "sf"], table_names=["t"])
         db_hook.get_table_schema.return_value = []
