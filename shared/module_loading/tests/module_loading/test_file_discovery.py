@@ -221,7 +221,8 @@ class TestFindPathFromDirectory:
         """A "#" inside a pattern is part of the pattern; only lines starting with "#" are comments."""
         (tmp_path / "keep.py").write_text("")
         (tmp_path / "dag#1.py").write_text("")
-        (tmp_path / ".airflowignore").write_text("# a comment line\ndag#1.py\n")
+        (tmp_path / "skip.py").write_text("")
+        (tmp_path / ".airflowignore").write_text("# a comment line\ndag#1.py\nskip.py  # trailing comment\n")
 
         detected = {Path(p).name for p in find_path_from_directory(tmp_path, ".airflowignore", ignore_file_syntax)}
 
