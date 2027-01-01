@@ -199,7 +199,7 @@ class TestTimeoutPosix:
     def test_has_timed_out_is_false_once_the_inner_block_that_fired_has_exited(self):
         with TimeoutPosix(seconds=60, error_message="outer"):
             with pytest.raises(AirflowTaskTimeout, match="inner"):
-                with TimeoutPosix(seconds=60, error_message="inner"):
+                with TimeoutPosix(seconds=30, error_message="inner"):
                     signal.raise_signal(signal.SIGALRM)
             assert TimeoutPosix.has_timed_out() is False
 
@@ -388,3 +388,15 @@ class TestTimeoutPosix:
             assert signal.getsignal(signal.SIGALRM) is custom_handler
         finally:
             signal.signal(signal.SIGALRM, previous)
+
+    @requires_sigalrm
+    def test_capped_inner_timeout_raises_outer_timeout_once(self):
+        with (
+            pytest.raises(AirflowTaskTimeout, match="outer") as exc_info,
+            TimeoutPosix(seconds=0.2, error_message="outer"),
+            TimeoutPosix(seconds=5, error_message="inner"),
+        ):
+            time.sleep(1)
+
+        assert exc_info.value.__context__ is None
+        assert TimeoutPosix._active is None

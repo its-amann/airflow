@@ -49,6 +49,7 @@ class TimeoutPosix:
         self._previous_handler: Any = None
         self._previous_timer: tuple[float, float] | None = None
         self._entered_at: float = 0.0
+        self._capped_by_previous = False
 
     @classmethod
     def has_timed_out(cls) -> bool:
@@ -67,6 +68,11 @@ class TimeoutPosix:
         The handler can run while the main thread holds the log output's lock, and logging would
         deadlock. ``__exit__`` logs instead.
         """
+        if self._capped_by_previous and callable(self._previous_handler):
+            # The outer deadline fired, not ours. Let the outer block raise it and
+            # don't re-arm its timer on exit, or a second alarm lands during unwinding.
+            self._previous_timer = None
+            self._previous_handler(signum, frame)
         self._timed_out = True
         raise AirflowTaskTimeout(self.error_message)
 
@@ -80,6 +86,7 @@ class TimeoutPosix:
         self._previous_handler = None
         self._previous_timer = None
         self._entered_at = 0.0
+        self._capped_by_previous = False
         previous_handler = None
         has_previous_handler = False
         try:
@@ -91,6 +98,7 @@ class TimeoutPosix:
                 self._previous_timer = previous_timer
                 # Do not let a nested timeout extend an already-shorter outer deadline.
                 if self.seconds > previous_timer[0]:
+                    self._capped_by_previous = True
                     signal.setitimer(signal.ITIMER_REAL, previous_timer[0])
             self._previous_handler = previous_handler
             self._has_previous_handler = True
