@@ -141,17 +141,22 @@ class InfluxDBHook(BaseHook):
         """
         client = self.get_conn()
 
+        errors: list[Exception] = []
+
         # By defaults its Batching
         if synchronous:
             write_api = client.write_api(write_options=SYNCHRONOUS)
         else:
-            write_api = client.write_api()
+            # The batching writer only logs failed batches, so collect them and fail the task instead
+            write_api = client.write_api(error_callback=lambda _conf, _data, exc: errors.append(exc))
 
         p = Point(point_name).tag(tag_name, tag_value).field(field_name, field_value)
 
         # Batched points are sent from a background thread, so wait for them before the task can exit
         with write_api:
             write_api.write(bucket=bucket_name, record=p)
+        if errors:
+            raise errors[0]
 
     def create_organization(self, name):
         """Create a new organization."""

@@ -82,6 +82,22 @@ class TestInfluxDbHook:
         assert [name for name, _, _ in write_api.mock_calls] == ["__enter__", "write", "__exit__"]
 
     @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
+    def test_write_raises_when_batched_point_fails(self, influx_db_client):
+        error = RuntimeError("bucket not found")
+
+        def write_api(**kwargs):
+            api = mock.MagicMock()
+            api.__exit__.side_effect = lambda *args: kwargs["error_callback"](
+                ("bucket", "test", "ns"), "data", error
+            )
+            return api
+
+        influx_db_client.return_value.write_api.side_effect = write_api
+
+        with pytest.raises(RuntimeError, match="bucket not found"):
+            self.influxdb_hook.write("bucket", "point", "location", "Prague", "temperature", 25.3)
+
+    @mock.patch("airflow.providers.influxdb.hooks.influxdb.InfluxDBClient", autospec=True)
     def test_create_organization_opens_connection(self, influx_db_client):
         self.influxdb_hook.create_organization("my-org")
 
