@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 from argparse import Namespace
 from contextlib import contextmanager
@@ -1352,3 +1353,144 @@ def test_sigquit_handler_handles_synthetic_and_none_stdout():
 
     with mock.patch.object(sys, "stdout", None):
         cli.sigquit_handler(signal.SIGQUIT, None)
+
+
+# Run in a subprocess so fork/signal handling cannot disturb the pytest process.
+_SIGINT_HANDLER_SIGNAL_SCRIPT = """\
+import gc
+import os
+import signal
+import sys
+import weakref
+
+from airflow.utils.cli import sigint_handler
+
+signum = int(sys.argv[1])
+context = sys.argv[2]
+signal.signal(signum, sigint_handler)
+
+
+def _raise_signal():
+    signal.raise_signal(signum)
+
+
+if context == "normal":
+    try:
+        signal.raise_signal(signum)
+    finally:
+        print("finally", flush=True)
+    sys.exit(1)
+elif context == "before":
+    os.register_at_fork(before=_raise_signal)
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+elif context == "after_in_parent":
+    os.register_at_fork(after_in_parent=_raise_signal)
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+elif context == "after_in_child":
+    os.register_at_fork(after_in_child=_raise_signal)
+    pid = os.fork()
+    if pid == 0:
+        os._exit(1)
+    _, status = os.waitpid(pid, 0)
+    sys.exit(os.waitstatus_to_exitcode(status))
+elif context == "weakref":
+    class _Target:
+        pass
+
+    target = _Target()
+    keepalive = weakref.ref(target, lambda _ref: _raise_signal())
+    del target
+    gc.collect()
+    del keepalive
+else:
+    raise SystemExit(f"unknown context {context}")
+
+print("still running", flush=True)
+sys.exit(1)
+"""
+
+
+def _run_sigint_handler_script(signum: int, context: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-c", _SIGINT_HANDLER_SIGNAL_SCRIPT, str(signum), context],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_sigint_handler_exits_zero_and_runs_finally_on_signal(signum):
+    result = _run_sigint_handler_script(signum, "normal")
+    assert result.returncode == 0
+    assert "finally" in result.stdout
+
+
+_FORK_UNAVAILABLE = not hasattr(os, "fork") or not hasattr(os, "register_at_fork")
+_SKIP_FORK = pytest.mark.skipif(_FORK_UNAVAILABLE, reason="os.fork is unavailable")
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize(
+    "context",
+    [
+        "weakref",
+        pytest.param("before", marks=_SKIP_FORK),
+        pytest.param("after_in_parent", marks=_SKIP_FORK),
+        pytest.param("after_in_child", marks=_SKIP_FORK),
+    ],
+)
+def test_sigint_handler_exits_when_signal_arrives_in_ignored_exception_context(signum, context):
+    result = _run_sigint_handler_script(signum, context)
+    assert result.returncode == 0
+    assert "still running" not in result.stdout
+
+
+_SIGINT_HANDLER_CAUGHT_EXIT_SCRIPT = """\
+import gc
+import signal
+import sys
+
+from airflow.utils.cli import sigint_handler
+
+signum = int(sys.argv[1])
+signal.signal(signum, sigint_handler)
+try:
+    signal.raise_signal(signum)
+except SystemExit as exc:
+    if exc.code != 0:
+        sys.exit(2)
+else:
+    sys.exit(3)
+
+
+class _Target:
+    def __del__(self):
+        raise SystemExit(99)
+
+
+target = _Target()
+del target
+gc.collect()
+print("survived unrelated SystemExit", flush=True)
+"""
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_sigint_handler_does_not_exit_on_later_unrelated_unraisable_system_exit(signum):
+    result = subprocess.run(
+        [sys.executable, "-c", _SIGINT_HANDLER_CAUGHT_EXIT_SCRIPT, str(signum)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0
+    assert "survived unrelated SystemExit" in result.stdout

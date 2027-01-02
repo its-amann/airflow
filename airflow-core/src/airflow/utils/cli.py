@@ -723,13 +723,38 @@ def print_banner() -> None:
         print(settings.HEADER)
 
 
+_previous_unraisablehook = sys.unraisablehook
+_signal_exit: SystemExit | None = None
+
+
+def _exit_on_ignored_system_exit(unraisable):
+    """
+    Stop the process when ``sigint_handler``'s ``SystemExit`` cannot propagate.
+
+    CPython ignores exceptions raised in ``os.register_at_fork`` callbacks, weakref
+    callbacks, and similar contexts, which would otherwise drop SIGINT/SIGTERM.
+    """
+    if unraisable.exc_value is _signal_exit:
+        os._exit(0)
+    _previous_unraisablehook(unraisable)
+
+
 def sigint_handler(sig, frame):
     """
     Return without error on SIGINT or SIGTERM signals in interactive command mode.
 
     e.g. CTRL+C or kill <PID>
     """
-    sys.exit(0)
+    # Raising SystemExit lets finally/atexit run when the exception can propagate.
+    # If the interpreter ignores that exact exception, the unraisable hook still
+    # terminates the process. os._exit() also works when this process is PID 1,
+    # where the kernel ignores default-action SIGINT/SIGTERM.
+    global _previous_unraisablehook, _signal_exit
+    if sys.unraisablehook is not _exit_on_ignored_system_exit:
+        _previous_unraisablehook = sys.unraisablehook
+        sys.unraisablehook = _exit_on_ignored_system_exit
+    _signal_exit = SystemExit(0)
+    raise _signal_exit
 
 
 def _write_all_to_fd(fd: int, data: bytes) -> None:
